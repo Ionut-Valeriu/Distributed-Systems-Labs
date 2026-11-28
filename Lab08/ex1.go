@@ -29,15 +29,6 @@ type Operation struct {
 	Value  int
 }
 
-func (o *Operation) SelfPrint() {
-	fmt.Print(o.Action, "\t", o.NodeId, "\t", o.Item)
-	if strings.ToLower(o.Action) == "w" {
-		fmt.Println(":", o.Value)
-	} else {
-		fmt.Println()
-	}
-}
-
 type Storage map[string]int
 
 type Node struct {
@@ -52,20 +43,19 @@ type Node struct {
 	Wg            *sync.WaitGroup
 }
 
-func (n *Node) SelfPrint() {
-	fmt.Println("ID:", n.Id, "  Storage:", n.LocalData)
-}
-
 func (n *Node) Announce() {
 	if n.IsPrimary {
-		n.MakeReport("I'm primary")
+		n.MakeReport("I'm primary", false)
 	} else {
-		n.MakeReport("I'm backup")
+		n.MakeReport("I'm backup", false)
 	}
 	n.Wg.Done()
 }
 
-func (n *Node) MakeReport(msg string) {
+func (n *Node) MakeReport(msg string, forDebug bool) {
+	if forDebug && !debug {
+		return
+	}
 	me := ""
 	if n.IsPrimary {
 		me = "PRIM "
@@ -81,7 +71,7 @@ func (n *Node) Start() {
 
 	for action := range n.Actions {
 		n.TreatAction(action)
-		n.MakeReport("DONE")
+		n.MakeReport("DONE", true)
 		n.Wg.Done()
 	}
 }
@@ -90,11 +80,11 @@ func (n *Node) TreatMessages() {
 	go n.TreatACK()
 	for msg := range n.MyMessages {
 		if msg.Type == REQ {
-			n.MakeReport("REQ recv from " + strconv.Itoa(msg.From))
+			n.MakeReport("REQ recv from "+strconv.Itoa(msg.From), true)
 			n.WriteAction(msg.Action)
 
 			// send ack
-			n.MakeReport("Send ACK to " + strconv.Itoa(msg.From))
+			n.MakeReport("Send ACK to "+strconv.Itoa(msg.From), true)
 			n.OtherMessages[msg.From] <- Message{
 				From:   n.Id,
 				Action: msg.Action,
@@ -111,7 +101,7 @@ func (n *Node) TreatACK() {
 		if msg.Type == REQ {
 			n.MyMessages <- msg
 		} else {
-			n.MakeReport("ACK recv from " + strconv.Itoa(msg.From))
+			n.MakeReport("ACK recv from "+strconv.Itoa(msg.From), true)
 			n.PendingACK.Done()
 		}
 	}
@@ -122,7 +112,7 @@ func (n *Node) TreatAction(action Operation) {
 	if strings.ToLower(action.Action) == "w" {
 		value = " = " + strconv.Itoa(action.Value)
 	}
-	n.MakeReport(action.Action + " for " + action.Item + value)
+	n.MakeReport(action.Action+" for "+action.Item+value, true)
 
 	switch strings.ToLower(action.Action) {
 	case "r":
@@ -134,17 +124,17 @@ func (n *Node) TreatAction(action Operation) {
 			n.RequestWriteAction(action)
 		}
 	default:
-		n.MakeReport("Action type not known: " + action.Action)
+		n.MakeReport("Action type not known: "+action.Action, false)
 	}
 }
 
 func (n *Node) ReadAction(action Operation) {
 	value := n.LocalData[action.Item]
-	n.MakeReport("Read: " + action.Item + " = " + strconv.Itoa(value))
+	n.MakeReport("Read: "+action.Item+" = "+strconv.Itoa(value), false)
 }
 
 func (n *Node) RequestWriteAction(action Operation) {
-	n.MakeReport("Fwd to primary node")
+	n.MakeReport("Fwd to primary node", true)
 
 	n.PendingACK.Add(1)
 	n.OtherMessages[0] <- Message{
@@ -156,11 +146,11 @@ func (n *Node) RequestWriteAction(action Operation) {
 }
 
 func (n *Node) WriteAction(action Operation) {
-	n.MakeReport("Write " + action.Item + " = " + strconv.Itoa(action.Value))
+	n.MakeReport("Write "+action.Item+" = "+strconv.Itoa(action.Value), true)
 	n.LocalData[action.Item] = action.Value
 
 	if n.IsPrimary { // Primary node needs to write and tell everybody to write too
-		n.MakeReport("Send REQ to write to everybody else.")
+		n.MakeReport("Send REQ to write to everybody else.", true)
 		n.PendingACK.Add(len(n.OtherMessages) - 1)
 
 		for id, other := range n.OtherMessages {
@@ -168,7 +158,7 @@ func (n *Node) WriteAction(action Operation) {
 				continue
 			}
 
-			n.MakeReport("Send REQ to " + strconv.Itoa(id))
+			n.MakeReport("Send REQ to "+strconv.Itoa(id), true)
 			other <- Message{
 				From:   n.Id,
 				Action: action,
@@ -177,7 +167,7 @@ func (n *Node) WriteAction(action Operation) {
 		}
 
 		n.PendingACK.Wait()
-		n.MakeReport("All nodes are up to date")
+		n.MakeReport("All nodes are up to date", true)
 	}
 }
 
@@ -202,21 +192,27 @@ func SendOps(ops []Operation, reports chan string, wg *sync.WaitGroup, nodes []N
 	close(reports)
 }
 
-// operations.txt
+var debug = false
+
 func main() {
 	var wg sync.WaitGroup
 	reports := make(chan string, 64)
 
-	// init nodes and ops
-	n, m, scanner := readFile()
-	if scanner == nil {
-		panic("scanner is nil")
+	// read n & m
+	n, m, scanner, file := readFile()
+	if scanner == nil || file == nil {
+		panic("scanner or file is nil")
 	}
+	fmt.Println("debug is", debug)
+
+	// init nodes
 	nodes := makeNodes(n, m, reports, &wg)
 	if nodes == nil {
 		panic("nodes is nil")
 	}
-	ops := makeOps(scanner)
+
+	// init ops
+	ops := makeOps(scanner, file)
 	if ops == nil {
 		panic("ops is nil")
 	}
@@ -237,11 +233,11 @@ func main() {
 	}
 }
 
-func readFile() (int, int, *bufio.Scanner) {
+func readFile() (int, int, *bufio.Scanner, *os.File) {
 	// read filename
 	scanner := bufio.NewScanner(os.Stdin)
 	if !scanner.Scan() {
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
 	fileName := strings.TrimSpace(scanner.Text())
 
@@ -249,28 +245,26 @@ func readFile() (int, int, *bufio.Scanner) {
 	file, err := os.Open(fileName)
 	if err != nil {
 		fmt.Println("File not found")
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
-	defer file.Close()
 
 	// open scanner in file
 	scanner = bufio.NewScanner(file)
 	if !scanner.Scan() {
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
 
 	// read nr of nodes + nr of ops
 	var n, m int
 	_, err = fmt.Sscan(scanner.Text(), &n, &m)
 	if err != nil {
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
 
-	return n, m, scanner
+	return n, m, scanner, file
 }
 
 func makeNodes(n int, m int, reports chan string, wg *sync.WaitGroup) []Node {
-	fmt.Println("Initial state:")
 	channels := make([]chan Message, n)
 	nodes := make([]Node, 0)
 	for i := range n {
@@ -287,7 +281,6 @@ func makeNodes(n int, m int, reports chan string, wg *sync.WaitGroup) []Node {
 			Wg:            wg,
 		}
 		nodes = append(nodes, newNode)
-		newNode.SelfPrint()
 	}
 	channels[0] = make(chan Message, n*m)
 	nodes[0].MyMessages = channels[0]
@@ -295,8 +288,8 @@ func makeNodes(n int, m int, reports chan string, wg *sync.WaitGroup) []Node {
 	return nodes
 }
 
-func makeOps(scanner *bufio.Scanner) []Operation {
-	fmt.Println("Initial operations:")
+func makeOps(scanner *bufio.Scanner, file *os.File) []Operation {
+	defer file.Close()
 	ops := make([]Operation, 0)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -322,8 +315,6 @@ func makeOps(scanner *bufio.Scanner) []Operation {
 			op.Value = value
 		}
 		ops = append(ops, op)
-
-		op.SelfPrint()
 	}
 	return ops
 }
