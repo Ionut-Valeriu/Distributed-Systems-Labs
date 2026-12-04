@@ -7,19 +7,22 @@ type MessageType int
 const (
 	ACK MessageType = iota
 	REQ
+	SYNC
+	SYNC_ACK
+	OP
 )
-
-type Message struct {
-	From   int
-	Action Operation
-	Type   MessageType
-}
 
 type Operation struct {
 	Action string
 	NodeId int
 	Item   string
 	Value  int
+}
+
+type Message struct {
+	From int
+	Op   Operation
+	Type MessageType
 }
 
 type Storage[T any] map[string]T

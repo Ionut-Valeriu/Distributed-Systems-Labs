@@ -50,14 +50,14 @@ func (n *Node) TreatMessages() {
 	for msg := range n.MyMessages {
 		if msg.Type == shared.REQ {
 			n.MakeReport("REQ recv from "+strconv.Itoa(msg.From), true)
-			n.WriteAction(msg.Action)
+			n.WriteAction(msg.Op)
 
 			// send ack
 			n.MakeReport("Send ACK to "+strconv.Itoa(msg.From), true)
 			n.OtherMessages[msg.From] <- shared.Message{
-				From:   n.Id,
-				Action: msg.Action,
-				Type:   shared.ACK,
+				From: n.Id,
+				Op:   msg.Op,
+				Type: shared.ACK,
 			}
 		} else {
 			n.MyMessages <- msg
@@ -107,9 +107,9 @@ func (n *Node) RequestWriteAction(action shared.Operation) {
 
 	n.PendingACK.Add(1)
 	n.OtherMessages[0] <- shared.Message{
-		From:   n.Id,
-		Action: action,
-		Type:   shared.REQ,
+		From: n.Id,
+		Op:   action,
+		Type: shared.REQ,
 	}
 	n.PendingACK.Wait()
 }
@@ -129,9 +129,9 @@ func (n *Node) WriteAction(action shared.Operation) {
 
 			n.MakeReport("Send REQ to "+strconv.Itoa(id), true)
 			other <- shared.Message{
-				From:   n.Id,
-				Action: action,
-				Type:   shared.REQ,
+				From: n.Id,
+				Op:   action,
+				Type: shared.REQ,
 			}
 		}
 
